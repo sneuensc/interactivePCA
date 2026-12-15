@@ -63,6 +63,12 @@ include-package-data = true
 [tool.setuptools.packages.find]
 include = ["interactivePCA*"]
 
+# Stated here as well as in MANIFEST.in: MANIFEST.in governs the sdist, this
+# governs the wheel, and a wheel built straight from a git checkout (pip
+# install git+...) never consults MANIFEST.in.
+[tool.setuptools.package-data]
+interactivePCA = ["assets/*"]
+
 [tool.black]
 line-length = 100
 target-version = ['py38', 'py39', 'py310', 'py311']

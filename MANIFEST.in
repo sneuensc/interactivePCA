@@ -2,3 +2,7 @@ include README.md
 include LICENSE
 include requirements.txt
 recursive-include interactivePCA *.py
+# Dash serves everything in assets/ (CSS, JS, the logo) straight from the
+# installed package, so these must ship with it — a wheel without them loses
+# the draggable panes, the AG Grid cell renderers and the header mark.
+recursive-include interactivePCA/assets *
