@@ -165,7 +165,9 @@ def _register_command_generator(app, session_args, show_map_plot, show_time_plot
         live_fields += [
             ('dropdown-map-x', 'longitude', lambda v: v),
             ('dropdown-map-y', 'latitude', lambda v: v),
-            ('map-type-toggle', 'map_type', lambda v: v),
+            ('map-view-toggle', 'map_view', lambda v: v),
+            ('map-style-toggle', 'map_style', lambda v: v),
+            ('map-relief-toggle', 'map_relief', lambda v: bool(v and 'relief' in v)),
         ]
     if show_time_plot:
         live_fields += [

@@ -110,9 +110,17 @@ def create_parser(script_name='Script'):
                        help='Longitude column name')
     parser.add_argument('--latitude', type=str, default=None, metavar="COL",
                        help='Latitude column name')
-    parser.add_argument('--map-type', type=str, choices=['map', 'tiles', 'none'], default='map',
-                       help="Initial map basemap, matching the Basemap dropdown's own options: "
-                            "'map', 'tiles', or 'none' (default: map)")
+    parser.add_argument('--map-view', type=str, choices=['flat', 'globe3d'], default='flat',
+                       help="Initial map view: 'flat' (2D) or 'globe3d' (a standalone MapLibre 3D "
+                            "globe with real terrain relief, outside Plotly's own map rendering — "
+                            "heavier, experimental) (default: flat)")
+    parser.add_argument('--map-style', type=str,
+                       choices=['outline', 'street', 'satellite', 'physical', 'none'], default='outline',
+                       help="Initial basemap imagery, usable in either --map-view: 'outline' (vector "
+                            "world/country borders), 'street', 'satellite', 'physical' (natural-earth "
+                            "terrain colouring), or 'none' (blank) (default: outline)")
+    parser.add_argument('--map-relief', action='store_true', default=False,
+                       help='Show shaded terrain relief on the map (default: off)')
     parser.add_argument('--time', type=str, default=None, metavar="COL",
                        help='Time column name')
     parser.add_argument('--group', type=str, default=None, metavar="COL",

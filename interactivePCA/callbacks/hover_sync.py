@@ -3,12 +3,27 @@ Hover synchronization callbacks for cross-plot point highlighting.
 
 Strategy per plot type
 ----------------------
-Scatter / Scattergl (PCA, time):
+Scatter / Scattergl, 2D (PCA, time):
   - Reposition the __hover_highlight__ ring trace (visual circle).
-  - Temporarily replace _fullData[foundTrace].hovertemplate with a minimal
-    string, call Plotly.Fx.hover (which reads _fullData), then immediately
-    restore.  Fx.hover renders the tooltip synchronously, so the restore
-    happens after the DOM is already updated — the tooltip stays minimal.
+  - Use Plotly.Fx.loneHover on the plot's _hoverlayer SVG with pixel
+    coordinates computed via the axis's own c2p()/`_offset` — same mechanism
+    as the map case below, and for the same reason: the previous approach
+    (Plotly.Fx.hover(plotDiv, [{curveNumber, pointNumber}])) depends on that
+    call dispatching 'plotly_hover' synchronously so our own echo-guard
+    (markSynced) can register it, and that dispatch is NOT reliable on a
+    Scattergl trace (used automatically above ~3000 points, see plots.py's
+    use_gl) — so hovering a plot that had switched to WebGL could silently
+    never echo to a large PCA plot. loneHover sidesteps the whole event
+    pipeline, so this also no longer needs the echo-guard at all for this
+    path (no Dash prop ever changes, nothing to echo).
+
+Scatter3d (PCA in 3D mode):
+  - Falls back to the old Fx.hover approach (temporarily replacing
+    _fullData[foundTrace].hovertemplate with a minimal string, calling
+    Plotly.Fx.hover, then restoring — it renders synchronously, so the
+    restore happens after the DOM already reflects it) — gl3d's hover
+    position depends on the camera's current projection, which would need
+    real camera-matrix math to compute by hand; a known gap, not yet hit.
 
 Scattermap / Scattergeo (map):
   - Reposition the __hover_highlight__ ring trace.
@@ -226,8 +241,18 @@ def register_hover_sync_callbacks(app, show_map_plot=True, show_time_plot=True):
                 if (plotDiv.data[hlIdx].z !== undefined) clearData.z = [[]];
                 Plotly.restyle(plotDiv, clearData, [hlIdx]);
                 try {{
-                    markSynced(plotId, null);
-                    Plotly.Fx.hover(plotDiv, []);
+                    // loneUnhover just removes the rendered label element —
+                    // same event-independent approach as the map branch above,
+                    // and for the same reason: Fx.hover(plotDiv, []) depends on
+                    // dispatching 'plotly_unhover', which is not reliable on a
+                    // Scattergl trace (see updateHighlight's own comment below).
+                    var container = getHoverContainer(plotDiv, null);
+                    if (container && Plotly.Fx.loneUnhover) {{
+                        Plotly.Fx.loneUnhover(container);
+                    }} else {{
+                        markSynced(plotId, null);
+                        Plotly.Fx.hover(plotDiv, []);
+                    }}
                 }} catch(e) {{}}
             }}
         }}
@@ -350,24 +375,96 @@ def register_hover_sync_callbacks(app, show_map_plot=True, show_time_plot=True):
                     Plotly.restyle(plotDiv, rs, [hlIdx]);
                 }}
 
-                // Temporarily override hovertemplate in _fullData so Fx.hover
-                // shows the minimal tooltip instead of the (possibly detailed) one.
-                // Fx.hover renders synchronously, so restoring after the call is safe.
-                var fullTrace = plotDiv._fullData && plotDiv._fullData[foundTrace];
-                var origTpl   = fullTrace ? fullTrace.hovertemplate : undefined;
-                if (fullTrace) fullTrace.hovertemplate = minTpl;
+                // loneHover renders the tooltip directly from pixel coordinates,
+                // bypassing Plotly's normal hover-event pipeline entirely — same
+                // reasoning as the map branch above, and the fix for a real bug:
+                // Fx.hover(plotDiv, [{{curveNumber, pointNumber}}]) (the previous
+                // approach here) depends on that pipeline dispatching
+                // 'plotly_hover' synchronously, which is NOT reliable on a
+                // Scattergl trace (used automatically for >3000 points — see
+                // plots.py's use_gl) — so a plot large enough to switch to
+                // WebGL silently never got its echoed hover at all. gl3d
+                // (Scatter3d) still uses the old Fx.hover path below: its hover
+                // position depends on the 3D camera's current projection, which
+                // would need real camera-matrix math to replicate manually.
+                var is3d = trace.type === 'scatter3d';
+                var done = false;
+                if (!is3d && x != null && y != null) {{
+                    try {{
+                        var xaKey = 'xaxis' + (trace.xaxis || 'x').slice(1);
+                        var yaKey = 'yaxis' + (trace.yaxis || 'y').slice(1);
+                        var xa = plotDiv._fullLayout[xaKey];
+                        var ya = plotDiv._fullLayout[yaKey];
+                        var container = getHoverContainer(plotDiv, trace);
+                        if (xa && ya && container && Plotly.Fx.loneHover) {{
+                            var xPx = xa._offset + xa.c2p(x);
+                            var yPx = ya._offset + ya.c2p(y);
+                            Plotly.Fx.loneHover({{
+                                trace: trace,
+                                x: xPx, y: yPx,
+                                text: '<b>ID:</b> ' + hoveredId,
+                                color: 'white',
+                                borderColor: '#aaa',
+                                fontFamily: 'sans-serif',
+                                fontSize: 13,
+                                fontColor: '#333',
+                                idealAlign: xPx < plotDiv.clientWidth / 2 ? 'right' : 'left'
+                            }}, {{
+                                container: container,
+                                outerContainer: plotDiv._fullLayout._paper.node(),
+                                gd: plotDiv
+                            }});
+                            done = true;
+                        }}
+                    }} catch(e) {{}}
+                }}
 
-                try {{
-                    // Break feedback loop caused by our own simulated hover —
-                    // same guard the map branch above already uses, applied
-                    // here too so a scatter/scattergl plot's own echo of this
-                    // Fx.hover call isn't mistaken for a fresh real hover.
-                    markSynced(plotId, hoveredId);
-                    Plotly.Fx.hover(plotDiv, [{{curveNumber: foundTrace, pointNumber: foundPoint}}]);
-                }} catch(e) {{}}
-
-                if (fullTrace && origTpl !== undefined) fullTrace.hovertemplate = origTpl;
+                if (!done) {{
+                    // Fallback (3D, or anything the loneHover path couldn't
+                    // resolve): the original Fx.hover approach, echo-guarded.
+                    var fullTrace = plotDiv._fullData && plotDiv._fullData[foundTrace];
+                    var origTpl   = fullTrace ? fullTrace.hovertemplate : undefined;
+                    if (fullTrace) fullTrace.hovertemplate = minTpl;
+                    try {{
+                        markSynced(plotId, hoveredId);
+                        Plotly.Fx.hover(plotDiv, [{{curveNumber: foundTrace, pointNumber: foundPoint}}]);
+                    }} catch(e) {{}}
+                    if (fullTrace && origTpl !== undefined) fullTrace.hovertemplate = origTpl;
+                }}
             }}
+        }}
+
+        // ── Globe (3D) ───────────────────────────────────────────────────────
+        // Not a Plotly plotDiv at all (see callbacks/globe.py) — it has no
+        // hoverData prop to drive this callback as a trigger, so it is not in
+        // allPlotIds and never will be; it reaches the sync network entirely
+        // through window._hvUpdate instead (its own mousemove/mouseleave call
+        // that directly, same as the table's listener below), which is why
+        // this is the one spot that needs to reach it for the OTHER
+        // direction too — PCA/map/time/table hover highlighting it back.
+        // window._simGlobePointsData is the last GeoJSON the globe's own
+        // update callback (app.py) handed its points source — kept on
+        // window rather than re-read from the MapLibre source because
+        // GeoJSONSource does not expose its current data for reading back.
+        function updateGlobeHighlight(hoveredId) {{
+            var map = window._simGlobeMap;
+            if (!map || !window._simGlobeReady) return;
+            var hlSrc = map.getSource('simGlobeHighlight');
+            if (!hlSrc) return;
+            var feature = null;
+            if (hoveredId != null && window._simGlobePointsData) {{
+                var feats = window._simGlobePointsData.features || [];
+                for (var i = 0; i < feats.length; i++) {{
+                    if (feats[i].properties && String(feats[i].properties.id) === String(hoveredId)) {{
+                        feature = feats[i];
+                        break;
+                    }}
+                }}
+            }}
+            hlSrc.setData({{
+                type: 'FeatureCollection',
+                features: feature ? [{{type: 'Feature', geometry: feature.geometry, properties: {{}}}}] : []
+            }});
         }}
 
         // ── expose helpers globally + attach table hover listeners (once) ──────
@@ -379,6 +476,7 @@ def register_hover_sync_callbacks(app, show_map_plot=True, show_time_plot=True):
             }} else {{
                 allPlotIds.forEach(function(pid) {{ clearHighlight(pid); }});
             }}
+            updateGlobeHighlight(id);
         }};
         (function() {{
             var tbl = document.getElementById('pca-annotation-table');
@@ -401,12 +499,14 @@ def register_hover_sync_callbacks(app, show_map_plot=True, show_time_plot=True):
             allPlotIds.forEach(function(plotId) {{
                 if (plotId !== triggeredId) clearHighlight(plotId);
             }});
+            updateGlobeHighlight(null);
             return NO_UPDATE;
         }}
 
         allPlotIds.forEach(function(plotId) {{
             if (plotId !== triggeredId) updateHighlight(plotId, hoveredId);
         }});
+        updateGlobeHighlight(hoveredId);
 
         return NO_UPDATE;
     }}

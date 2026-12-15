@@ -17,7 +17,7 @@ from .hover import (
     update_figure_hover_templates,
     register_hover_update_callbacks
 )
-from .config import LAYOUT_CONFIG
+from .config import LAYOUT_CONFIG, MAP_STYLE_OPTIONS_FLAT, MAP_STYLE_OPTIONS_GLOBE
 
 __all__ = [
     'create_checkbox_column_def',
@@ -31,4 +31,6 @@ __all__ = [
     'update_figure_hover_templates',
     'register_hover_update_callbacks',
     'LAYOUT_CONFIG',
+    'MAP_STYLE_OPTIONS_FLAT',
+    'MAP_STYLE_OPTIONS_GLOBE',
 ]

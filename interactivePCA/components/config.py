@@ -12,3 +12,18 @@ LAYOUT_CONFIG = {
     'checkbox_column_width': 60,  # Width in pixels
     'default_column_width': 150  # Width in pixels
 }
+
+# Map panel's Style dropdown options — shared between the initial layout
+# render (layouts/__init__.py) and the live options/value callback that keeps
+# it in sync as View changes (callbacks/plots.py:update_map_style_options),
+# so the two can never drift apart. 'Outline' (the vector world/country-
+# border render, Scattergeo-only) has no Globe (3D) equivalent — only raster
+# imagery/terrain — so it is excluded from the Globe variant.
+MAP_STYLE_OPTIONS_FLAT = [
+    {'label': 'Outline', 'value': 'outline'},
+    {'label': 'Street', 'value': 'street'},
+    {'label': 'Satellite', 'value': 'satellite'},
+    {'label': 'Physical', 'value': 'physical'},
+    {'label': 'None', 'value': 'none'},
+]
+MAP_STYLE_OPTIONS_GLOBE = [o for o in MAP_STYLE_OPTIONS_FLAT if o['value'] != 'outline']

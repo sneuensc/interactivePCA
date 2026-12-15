@@ -26,7 +26,9 @@ from ..components import (
     create_standard_column_def,
     load_aesthetics_file,
     merge_aesthetics,
-    get_init_aesthetics
+    get_init_aesthetics,
+    MAP_STYLE_OPTIONS_FLAT,
+    MAP_STYLE_OPTIONS_GLOBE,
 )
 from .setup import (
     eigenvec_loader_panel,
@@ -222,7 +224,9 @@ def create_layout(args, df, pcs,
             init_time_bin_size=init_time_bin_size,
             init_3d=getattr(args, 'pca_3d', False),
             init_time_group_mode=getattr(args, 'time_group_mode', 'group'),
-            init_map_type=getattr(args, 'map_type', 'map'),
+            init_map_view=getattr(args, 'map_view', 'flat'),
+            init_map_style=getattr(args, 'map_style', 'outline'),
+            init_map_relief=getattr(args, 'map_relief', False),
             args=args,
         ) if df is not None else eigenvec_loader_panel(args)
     })
@@ -306,11 +310,14 @@ def create_layout(args, df, pcs,
             html.P([
                 'Shown once latitude/longitude columns are resolved (via ', html.Code('--latitude'), '/',
                 html.Code('--longitude'), ', or picked live from the ', html.Strong('X:'), '/', html.Strong('Y:'),
-                ' dropdowns). ', html.Strong('Basemap'), ' switches between ', html.Code('map'),
-                ' (world outline), ', html.Code('tiles'), ' (interactive street/satellite imagery), and ',
-                html.Code('none'), ' (points only). Despite the name, this panel isn\u2019t limited to showing a '
-                'geographic map \u2014 the same X:/Y: dropdowns can plot any two continuous columns as an '
-                'ordinary 2D scatter.'
+                ' dropdowns). ', html.Strong('View'), ' switches between a flat map and an interactive 3D '
+                'globe; ', html.Strong('Style'), ' picks the imagery underneath \u2014 ', html.Code('outline'),
+                ' (world/country borders), ', html.Code('street'), ', ', html.Code('satellite'), ', ',
+                html.Code('physical'), ' (natural-earth terrain colouring), or ', html.Code('none'),
+                ' (points only) \u2014 and works the same way in either View. ', html.Strong('Relief'),
+                ' adds shaded terrain (Globe view only). Despite the '
+                'name, this panel isn\u2019t limited to showing a geographic map \u2014 the same X:/Y: dropdowns '
+                'can plot any two continuous columns as an ordinary 2D scatter.'
             ]),
 
             html.H3('Time plot', style=_title_style),
@@ -501,7 +508,7 @@ def create_layout(args, df, pcs,
                          ' to a region/population column; open ', html.Strong('Aesthetics'), ' to assign '
                          'clearer colors and reorder overlapping groups.']),
                 html.Li([html.Strong('Check geography: '), 'switch to the Map sub-panel; try the ',
-                         html.Code('tiles'), ' basemap for a familiar street/satellite view.']),
+                         html.Strong('Style'), ' dropdown’s Street/Satellite options for a familiar view.']),
                 html.Li([html.Strong('Check chronology: '), 'on the Time plot, switch ', html.Strong('View'),
                          ' to Distribution and adjust ', html.Strong('Bin size'), '; enable ',
                          html.Strong('Time slice'), ' and drag the window to watch clusters appear/disappear '
@@ -621,8 +628,23 @@ def create_layout(args, df, pcs,
         dcc.Store(id='symbol-aesthetics-store', data={}),  # Symbol mappings for shape group
         dcc.Store(id='save-trigger-store', data=0),       # Incremented on every aesthetics save
         dcc.Store(id='right-panel-tabs-dummy', data=None),  # Dummy output for right-panel tab switching
-        dcc.Store(id='effective-hover-detailed', data=False),  # hover-detailed overridden to False when Details tab active
+        # hover-detailed, overridden to False when the Details tab is active
+        # (see compute_effective_detailed, components/hover.py). Seeded from
+        # the same --hover-minimal default as 'hover-detailed' itself, not a
+        # bare False: update_pca_plot_structure (callbacks/plots.py) reads
+        # this as a State and runs once on page load (prevent_initial_call=
+        # False) — if this store started at a hardcoded False, that initial
+        # PCA render captured it before compute_effective_detailed's own
+        # on-load correction ever reached it, baking in a minimal hover
+        # template that nothing afterward goes back to fix (map/time don't
+        # have this problem only because they happen to read the always-
+        # correctly-seeded 'hover-detailed' store directly instead, not this
+        # one — see the note on that below).
+        dcc.Store(id='effective-hover-detailed', data=not getattr(args, 'hover_minimal', False)),
         dcc.Store(id='map-view-store', data=None),  # Current map view bbox, preserved across basemap toggle
+        dcc.Store(id='map-fitbounds-dummy', data=None),  # Dummy output for the tiles-basemap fitBounds-correction clientside callback
+        dcc.Store(id='globe-points-store', data=None),  # GeoJSON FeatureCollection for the Globe (3D) basemap's points (callbacks/globe.py)
+        dcc.Store(id='globe-dummy', data=None),  # Dummy output for the Globe (3D) basemap's init/update clientside callback
         dcc.Store(id='time-window-store', data={'enabled': False, 'lo': None, 'hi': None}),  # Time-slice window bounds, for the shaded band on the time plot
         dcc.Store(id='legend-target-store', data='pca'),  # Which plot ('pca'/'time'/'map') currently hosts the group-colour legend
         dcc.Store(id='selection-frozen', data=False),  # While True, every selection-store writer becomes a no-op
@@ -788,7 +810,8 @@ def create_pca_tab(pcs, dropdown_group_list, init_group, ANNOTATION_TIME, ANNOTA
                    time_invert_columns=frozenset(), init_pc_x=None, init_pc_y=None,
                    init_time_viz_mode='scatter', init_time_bin_size=None,
                    time_rotate_columns=frozenset(), init_pc_z=None,
-                   init_3d=False, init_time_group_mode='group', init_map_type='map',
+                   init_3d=False, init_time_group_mode='group', init_map_view='flat',
+                   init_map_style='outline', init_map_relief=False,
                    args=None):
     """Create PCA tab layout with map on the right and extra panels below."""
     # Determine if legend should be shown initially (only if group has multiple
@@ -1432,7 +1455,22 @@ def create_pca_tab(pcs, dropdown_group_list, init_group, ANNOTATION_TIME, ANNOTA
         geo_axis_columns = [c for c in (continuous_columns or []) if c not in pcs]
         _geo_axis_options = [{'label': c, 'value': c} for c in geo_axis_columns]
         _geo_axis_style = {'width': _dropdown_width(geo_axis_columns), 'fontSize': '13px'}
-        _basemap_options = [{'label': c, 'value': c} for c in ('map', 'tiles', 'none')]
+        _map_view_options = [
+            {'label': 'Flat', 'value': 'flat'},
+            {'label': 'Globe (3D)', 'value': 'globe3d'},
+        ]
+        # 'Outline' (the vector world/country-border render) only exists for
+        # the flat Scattergeo path — Globe (3D) has no vector-border layer of
+        # its own, only raster imagery/terrain — so it's excluded from the
+        # options offered there (update_map_style_options, callbacks/plots.py,
+        # keeps this in sync live as View changes; the same exclusion is
+        # applied here for the initial render).
+        if init_map_view == 'globe3d':
+            _map_style_options = MAP_STYLE_OPTIONS_GLOBE
+            if init_map_style not in {o['value'] for o in _map_style_options}:
+                init_map_style = _map_style_options[0]['value']
+        else:
+            _map_style_options = MAP_STYLE_OPTIONS_FLAT
         map_controls = html.Div([
             html.Label('X:', style=_lbl),
             dcc.Dropdown(
@@ -1452,27 +1490,64 @@ def create_pca_tab(pcs, dropdown_group_list, init_group, ANNOTATION_TIME, ANNOTA
                 placeholder='(not set)',
                 style=_geo_axis_style
             ),
-            html.Label('Basemap:', style=_lbl_ml),
+            html.Label('View:', style=_lbl_ml),
             dcc.Dropdown(
-                id='map-type-toggle',
-                options=_basemap_options,
-                value=init_map_type,
+                id='map-view-toggle',
+                options=_map_view_options,
+                value=init_map_view,
                 clearable=False, searchable=False,
-                style={'width': _dropdown_width([o['label'] for o in _basemap_options]), 'fontSize': '13px'}
+                style={'width': _dropdown_width([o['label'] for o in _map_view_options]), 'fontSize': '13px'}
+            ),
+            html.Label('Style:', style=_lbl_ml),
+            dcc.Dropdown(
+                id='map-style-toggle',
+                options=_map_style_options,
+                value=init_map_style,
+                clearable=False, searchable=False,
+                style={'width': _dropdown_width([o['label'] for o in _map_style_options]), 'fontSize': '13px'}
+            ),
+            # Only meaningful for View=Globe (3D) — no declarative shaded-
+            # relief layer exists for the flat Scattermap tiles (see
+            # app.py/plots.py's own comments on Plotly's map layer schema),
+            # so this is hidden for View=Flat (toggle_map_secondary_controls,
+            # callbacks/plots.py) rather than left visible-but-inert there.
+            dcc.Checklist(
+                id='map-relief-toggle',
+                options=[{'label': ' Relief', 'value': 'relief'}],
+                value=['relief'] if init_map_relief else [],
+                style={'marginLeft': '12px'} if init_map_view == 'globe3d' else {'marginLeft': '12px', 'display': 'none'},
+                labelStyle={'whiteSpace': 'nowrap', 'fontSize': '13px'}
             ),
         ], style={
             'display': 'flex', 'alignItems': 'center', 'flex': '0 0 auto',
             'padding': '6px 12px', 'backgroundColor': '#f8f9fa', 'borderRadius': '5px',
             'marginBottom': '4px'
         })
+        _globe_initial = (init_map_view == 'globe3d')
         map_plot = html.Div(
             [
                 map_controls,
                 dcc.Graph(
                     id='pca-map-plot',
                     figure=init_map_fig,
-                    style={'flex': '1 1 auto', 'minHeight': 0},
+                    style={'flex': '1 1 auto', 'minHeight': 0,
+                          'display': 'none' if _globe_initial else 'block'},
                     clear_on_unhover=True,
+                ),
+                # Mount point for the standalone MapLibre "Globe (3D)" basemap
+                # (callbacks/globe.py + app.py's register_globe_callbacks) —
+                # a real MapLibre instance rendered outside Plotly's figure
+                # system entirely, not a dcc.Graph, since Plotly's own bundled
+                # MapLibre build has neither globe projection nor terrain
+                # support (confirmed interactively — see app.py's own note
+                # where the attempt to use Plotly's copy for this used to
+                # live). Kept mounted (not re-created) once shown, so panning/
+                # zooming/terrain tiles already loaded survive switching the
+                # Basemap dropdown away and back.
+                html.Div(
+                    id='pca-globe-plot',
+                    style={'flex': '1 1 auto', 'minHeight': 0,
+                          'display': 'block' if _globe_initial else 'none'},
                 ),
             ],
             style={'display': 'flex', 'flexDirection': 'column', 'height': '100%'},

@@ -440,11 +440,12 @@ _SETTINGS_LIVE_ONLY_FIELDS = [
     'legend', 'hover_minimal', 'group', 'group_shape', 'longitude', 'latitude',
     'time', 'pc_x', 'pc_y', 'pc_z', 'time_viz_mode', 'time_bin_size',
     'time_invert_columns', 'time_rotate_columns',
-    # pca_3d/time_group_mode/map_type each seed a single live PCA-tab control
-    # (pca-3d-toggle/time-group-mode/map-type-toggle); annotation_columns
-    # seeds the Annotation tab's own checkbox-selectable column table —
-    # same "live elsewhere, not a second editable row here" reasoning above.
-    'pca_3d', 'time_group_mode', 'map_type', 'annotation_columns',
+    # pca_3d/time_group_mode/map_view/map_style/map_relief each seed a single
+    # live PCA-tab control (pca-3d-toggle/time-group-mode/map-view-toggle/
+    # map-style-toggle/map-relief-toggle); annotation_columns seeds the
+    # Annotation tab's own checkbox-selectable column table — same "live
+    # elsewhere, not a second editable row here" reasoning above.
+    'pca_3d', 'time_group_mode', 'map_view', 'map_style', 'map_relief', 'annotation_columns',
 ]
 
 

@@ -12,14 +12,17 @@ Handles callbacks for:
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from dash import Input, Output, State, callback_context
+from dash import Input, Output, State, callback_context, no_update
 
 from ..plots import (
     generate_fig_scatter2d, generate_fig_scatter3d, create_geographical_map,
     generate_map_fig_scattergeo, build_symbol_legend_traces,
 )
 from ..utils import dict_of_dicts_to_tuple
-from ..components import get_aesthetics_for_group, update_figure_hover_templates, get_symbol_map_for_group
+from ..components import (
+    get_aesthetics_for_group, update_figure_hover_templates, get_symbol_map_for_group,
+    MAP_STYLE_OPTIONS_FLAT, MAP_STYLE_OPTIONS_GLOBE,
+)
 
 
 def register_plot_callbacks(app, args, df, ANNOTATION_LAT, ANNOTATION_LONG, ANNOTATION_TIME, annotation_desc, show_map_plot=True, show_time_plot=True):
@@ -316,6 +319,32 @@ def register_plot_callbacks(app, args, df, ANNOTATION_LAT, ANNOTATION_LONG, ANNO
         return fig_dict
     
     if show_map_plot:
+        # Relief only means anything for View=Globe (3D) — Plotly's flat
+        # Scattermap has no declarative hillshade/raster-dem layer type
+        # (checked: go.layout.map.Layer.sourcetype is one of geojson/vector/
+        # raster/image only) — hidden for View=Flat rather than left
+        # visible-but-inert there. 'Outline' (the vector world/country-
+        # border render) has no Globe (3D) equivalent either — only raster
+        # imagery/terrain — so it's dropped from Style's options there; the
+        # current selection carries over when it is still offered, otherwise
+        # falls back to the new list's first option (only reachable today by
+        # switching away from 'outline', the one value Globe doesn't offer).
+        @app.callback(
+            Output('map-relief-toggle', 'style'),
+            Output('map-style-toggle', 'options'),
+            Output('map-style-toggle', 'value'),
+            Input('map-view-toggle', 'value'),
+            State('map-style-toggle', 'value'),
+        )
+        def toggle_map_secondary_controls(map_view, map_style):
+            relief_style = {'marginLeft': '12px'}
+            options = MAP_STYLE_OPTIONS_FLAT if map_view != 'globe3d' else MAP_STYLE_OPTIONS_GLOBE
+            if map_view != 'globe3d':
+                relief_style['display'] = 'none'
+            valid_values = {o['value'] for o in options}
+            new_style = map_style if map_style in valid_values else options[0]['value']
+            return relief_style, options, new_style
+
         @app.callback(
             Output('pca-map-plot', 'figure'),
             Input('dropdown-group', 'value'),
@@ -323,19 +352,25 @@ def register_plot_callbacks(app, args, df, ANNOTATION_LAT, ANNOTATION_LONG, ANNO
             Input('dropdown-group-symbol', 'value'),
             Input('symbol-aesthetics-store', 'data'),
             Input('save-trigger-store', 'data'),
-            Input('map-type-toggle', 'value'),
+            Input('map-view-toggle', 'value'),
+            Input('map-style-toggle', 'value'),
             Input('dropdown-map-x', 'value'),
             Input('dropdown-map-y', 'value'),
             Input('legend-target-store', 'data'),
             Input('settings2-legend-mode', 'value'),
-            State('hover-detailed', 'data'),
+            State('effective-hover-detailed', 'data'),
             State('selected-annotation-columns', 'data'),
             State('selection-store', 'data'),
             State('map-view-store', 'data'),
         )
         def update_map_plot(group, aesthetics_store, group_symbol, symbol_store, _save_tick,
-                            map_type, lon_col, lat_col, legend_target, legend_mode,
-                            hover_detailed, selected_cols, selection_store, map_view):
+                            map_view, map_style, lon_col, lat_col, legend_target, legend_mode,
+                            hover_detailed, selected_cols, selection_store, preserved_view):
+            # Globe (3D) is a standalone MapLibre instance outside Plotly's
+            # figure system (see callbacks/globe.py) — this Plotly figure
+            # stays hidden behind it, so there's nothing to rebuild here.
+            if map_view == 'globe3d':
+                return no_update
             # dropdown-map-x/-y are prefilled from ANNOTATION_LONG/ANNOTATION_LAT
             # but start empty if those never resolved (no --latitude/--longitude
             # given) — the map panel can still exist (show_map_plot only needs
@@ -378,11 +413,31 @@ def register_plot_callbacks(app, args, df, ANNOTATION_LAT, ANNOTATION_LONG, ANNO
                     is_continuous or (is_categorical and df[group].nunique() > 1)
                 )
             )
-            # 'tiles' → interactive Scattermap basemap; 'none' → the same
-            # Scattergeo projection with every basemap layer switched off
-            # (just the points, no geography); anything else (the default,
-            # 'map') → Scattergeo with the full basemap.
-            use_tiles = map_type == 'tiles'
+            # Street/Satellite/Physical → interactive Scattermap raster tiles
+            # (map.style picks which imagery, right below); None/Outline →
+            # Scattergeo (always Mercator — no live Projection control any
+            # more), with every basemap layer switched off for None (just
+            # the points, no geography) or drawn for Outline.
+            use_tiles = map_style in ('street', 'satellite', 'physical')
+            # Which trigger caused this rebuild — used below to decide whether
+            # the tiles basemap needs a freshly declared center/zoom at all.
+            # Plotly's 'map' (MapLibre-backed) subplot type does not fully
+            # honour uirevision for a DECLARED center/zoom the way its mature
+            # 'geo' subplot does: even with uirevision unchanged, it keeps
+            # re-asserting a view near the figure's last-declared center/zoom
+            # on every subsequent relayout (including the user's own scroll-
+            # zoom), fighting live interaction and making zoom look like it
+            # "partially" resets mid-gesture. The builder always computes a
+            # fresh auto-fit center/zoom (needed the first time, or when the
+            # geography genuinely changed), so every OTHER rebuild — group,
+            # aesthetics, selection, legend, hover, ... — must have that
+            # stripped back out so there's nothing stale left for Plotly to
+            # keep re-settling the live view toward.
+            triggered = {t['prop_id'].split('.')[0] for t in callback_context.triggered}
+            is_initial_call = not triggered or triggered == {''}
+            view_relevant_triggers = {'map-style-toggle', 'map-view-toggle',
+                                       'dropdown-map-x', 'dropdown-map-y'}
+            needs_fresh_view = is_initial_call or bool(view_relevant_triggers & triggered)
             map_builder = create_geographical_map if use_tiles else generate_map_fig_scattergeo
             builder_kwargs = dict(
                 group=group,
@@ -394,10 +449,20 @@ def register_plot_callbacks(app, args, df, ANNOTATION_LAT, ANNOTATION_LONG, ANNO
                 symbol_aest_tuple=sym_tuple,
             )
             if not use_tiles:
-                builder_kwargs['blank'] = (map_type == 'none')
+                builder_kwargs['blank'] = (map_style == 'none')
             fig = map_builder(**builder_kwargs)
+            # uirevision: preserves the user's live pan/zoom across re-renders
+            # that don't actually change the basemap's shape (group/aesthetics/
+            # selection/hover all rebuild this figure from scratch, same as
+            # the PCA plot's own update_pca_plot_structure — see its uirev
+            # comment) — without this, every one of those unrelated changes
+            # snapped the view back to the full-data-fit default. Keyed on
+            # what actually needs a fresh fit: the style (Scattergeo vs each
+            # Scattermap imagery) and which columns are plotted.
+            uirev = f'{map_style}-{lon_col}-{lat_col}'
             fig.update_layout(
                 autosize=True,
+                uirevision=uirev,
                 margin=dict(l=0, r=0, t=0, b=0),
                 legend=dict(
                     x=1.02 if is_categorical else 0.02,
@@ -413,8 +478,19 @@ def register_plot_callbacks(app, args, df, ANNOTATION_LAT, ANNOTATION_LONG, ANNO
                     namelength=-1
                 )
             )
+            if use_tiles:
+                # Built-in plotly.js map styles — free, no Mapbox token needed
+                # (go.layout.Map.style's own docstring lists these as bundled).
+                _style_name = {'street': 'open-street-map', 'satellite': 'satellite',
+                               'physical': 'outdoors'}[map_style]
+                fig.update_layout(map=dict(style=_style_name))
 
             fig_dict = fig.to_dict()
+            if use_tiles and not needs_fresh_view:
+                m = fig_dict.get('layout', {}).get('map')
+                if m:
+                    m.pop('center', None)
+                    m.pop('zoom', None)
             group_colors = aesthetics_store.get(group, {}).get('color', {}) if aesthetics_store and group else {}
             fig_dict = update_figure_hover_templates(fig_dict, df, annotation_desc, group, hover_detailed, selected_cols, group_colors, 'map', group_symbol=gs)
 
@@ -428,14 +504,14 @@ def register_plot_callbacks(app, args, df, ANNOTATION_LAT, ANNOTATION_LONG, ANNO
                         mask = np.isin(customdata_str, list(selected_set))
                         trace['selectedpoints'] = np.where(mask)[0].tolist()
 
-            # When the basemap was toggled, carry over the current geographic
-            # view (a lon/lat bounding box) instead of refitting to the data,
-            # so the scale/centre stays put across the switch. Other triggers
-            # keep the data-fit default.
-            triggered = {t['prop_id'].split('.')[0] for t in callback_context.triggered}
-            if 'map-type-toggle' in triggered and map_view:
-                lon0, lat0 = map_view.get('lon0'), map_view.get('lat0')
-                lon1, lat1 = map_view.get('lon1'), map_view.get('lat1')
+            # When the View or Style was toggled — including coming back from
+            # Globe (3D), which also fires map-view-toggle — carry over the
+            # current geographic view (a lon/lat bounding box) instead of
+            # refitting to the data, so the scale/centre stays put across the
+            # switch. Other triggers keep the data-fit default.
+            if ({'map-style-toggle', 'map-view-toggle'} & triggered) and preserved_view:
+                lon0, lat0 = preserved_view.get('lon0'), preserved_view.get('lat0')
+                lon1, lat1 = preserved_view.get('lon1'), preserved_view.get('lat1')
                 if None not in (lon0, lat0, lon1, lat1):
                     if use_tiles:
                         import math
@@ -443,6 +519,14 @@ def register_plot_callbacks(app, args, df, ANNOTATION_LAT, ANNOTATION_LONG, ANNO
                         m = fig_dict['layout'].setdefault('map', {})
                         m['center'] = {'lon': (lon0 + lon1) / 2, 'lat': (lat0 + lat1) / 2}
                         m['zoom'] = math.log2(360 / span)
+                        # Marks this center/zoom as a restore guess (vs. the
+                        # builder's own always-present auto-fit center/zoom on
+                        # every other render) so app.py's fitBounds-correction
+                        # clientside callback only ever fires right here, never
+                        # on an unrelated rebuild (selection, legend, aesthetics,
+                        # ...) while the user has since panned/zoomed — doing so
+                        # would snap the live view back to this stale target.
+                        m['_simRestoredView'] = True
                     else:
                         g = fig_dict['layout'].setdefault('geo', {})
                         # Disable auto-fit so the preserved ranges take effect.
@@ -471,7 +555,7 @@ def register_plot_callbacks(app, args, df, ANNOTATION_LAT, ANNOTATION_LONG, ANNO
             Input('time-bin-size', 'value'),
             Input('legend-target-store', 'data'),
             Input('settings2-legend-mode', 'value'),
-            State('hover-detailed', 'data'),
+            State('effective-hover-detailed', 'data'),
             State('selected-annotation-columns', 'data'),
             prevent_initial_call=False
         )
@@ -566,6 +650,12 @@ def register_plot_callbacks(app, args, df, ANNOTATION_LAT, ANNOTATION_LONG, ANNO
                 default_size = aesthetics['size'].get('default', 8)
                 default_opacity = aesthetics['opacity'].get('default', 0.7)
                 _cat_strip = False   # whether we drew per-group y-bands
+                # Same WebGL-for-large-datasets optimization as the PCA plot
+                # (plots.py's _generate_fig_scatter2d_cached) — safe here too
+                # now that hover_sync.py's echo uses Plotly.Fx.loneHover
+                # (pixel-coordinate based) rather than Fx.hover's event
+                # pipeline, which was not reliable on a Scattergl trace.
+                scatter_trace = go.Scattergl if len(time_vals) > 3000 else go.Scatter
 
                 if group != 'none' and group in df.columns:
                     group_vals = df.loc[time_vals.index, group]
@@ -588,7 +678,7 @@ def register_plot_callbacks(app, args, df, ANNOTATION_LAT, ANNOTATION_LONG, ANNO
                         if gs and sym_aest and gs in df.columns:
                             _cont_mk['symbol'] = [sym_aest.get(str(v), sym_aest.get('default', 'circle'))
                                                   for v in df.loc[time_vals.index, gs]]
-                        fig.add_trace(go.Scatter(
+                        fig.add_trace(scatter_trace(
                             x=time_vals,
                             y=jitter,
                             mode='markers',
@@ -633,7 +723,7 @@ def register_plot_callbacks(app, args, df, ANNOTATION_LAT, ANNOTATION_LONG, ANNO
                             _lc = line_color_map.get(str(val), line_color_map.get('default'))
                             if _lc:
                                 _cat_mk['line'] = dict(color=_lc, width=1)
-                            fig.add_trace(go.Scatter(
+                            fig.add_trace(scatter_trace(
                                 x=time_vals[mask],
                                 y=y_pos,
                                 mode='markers',
@@ -656,7 +746,7 @@ def register_plot_callbacks(app, args, df, ANNOTATION_LAT, ANNOTATION_LONG, ANNO
                         if gs and sym_aest and gs in df.columns:
                             _grp_mk['symbol'] = [sym_aest.get(str(v), sym_aest.get('default', 'circle'))
                                                  for v in df.loc[time_vals.index, gs]]
-                        fig.add_trace(go.Scatter(
+                        fig.add_trace(scatter_trace(
                             x=time_vals,
                             y=jitter,
                             mode='markers',
@@ -678,7 +768,7 @@ def register_plot_callbacks(app, args, df, ANNOTATION_LAT, ANNOTATION_LONG, ANNO
                     if gs and sym_aest and gs in df.columns:
                         _none_mk['symbol'] = [sym_aest.get(str(v), sym_aest.get('default', 'circle'))
                                                for v in df.loc[time_vals.index, gs]]
-                    fig.add_trace(go.Scatter(
+                    fig.add_trace(scatter_trace(
                         x=time_vals,
                         y=jitter,
                         mode='markers',

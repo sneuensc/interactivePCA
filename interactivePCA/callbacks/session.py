@@ -85,7 +85,13 @@ def _session_fields(show_map_plot, show_time_plot, show_annotation_table):
     ]
     if show_map_plot:
         fields += [
-            ('map-type-toggle', 'value', 'map_type'),
+            # map_view_mode is the View dropdown (flat/globe3d) — distinct
+            # from map_view below, the preserved lon/lat bbox store of the
+            # SAME name predating this split, kept as-is for session-file
+            # back-compat on that one key.
+            ('map-view-toggle', 'value', 'map_view_mode'),
+            ('map-style-toggle', 'value', 'map_style'),
+            ('map-relief-toggle', 'value', 'map_relief'),
             ('map-view-store', 'data', 'map_view'),
             ('dropdown-map-x', 'value', 'map_x'),
             ('dropdown-map-y', 'value', 'map_y'),

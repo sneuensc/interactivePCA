@@ -577,11 +577,20 @@ def _generate_map_fig_scattergeo_cached(group, aesthetics_tuple, legend=True, la
     versus Scattermap is a projected vector basemap (coastlines/countries)
     instead of interactive raster/vector map tiles.
 
-    blank=True keeps the same equirectangular lon/lat projection (so points
-    still plot at the right place and pane-fill/view-bbox logic keeps working
-    unchanged) but switches off every basemap layer (land/ocean/coastlines/
+    blank=True switches off every basemap layer (land/ocean/coastlines/
     countries) — the "None" background option, for plotting just the points
     with no geography drawn underneath.
+
+    Always Mercator — there is no live Projection control any more (it was
+    removed as a redundant third way to pick a map style/shape, on top of
+    Style and View) — matching the Scattermap/MapLibre raster styles' own
+    projection, so switching Style between Outline and Street/Satellite/
+    Physical doesn't also change the basemap's distortion. A real rotatable
+    3D globe is a separate View (callbacks/globe.py), not a Scattergeo
+    projection trick. The pane-fill logic (app.py) that extends one axis to
+    fill the pane without letterboxing relies on this always being Mercator
+    (it maps latitude degrees non-linearly, unlike the equirectangular case
+    it used to also have to handle).
 
     Uses the global _df DataFrame.
     """
@@ -651,11 +660,8 @@ def _generate_map_fig_scattergeo_cached(group, aesthetics_tuple, legend=True, la
 
     fig = go.Figure(traces)
 
-    # Equirectangular maps longitude->x and latitude->y linearly, so the axis
-    # ranges are plain lat/lon degrees and the pane-fill logic (in app.py) is a
-    # simple linear extension of the non-binding axis.
     geo = dict(
-        projection_type='equirectangular',
+        projection=dict(type='mercator'),
         showland=not blank, landcolor='rgb(243, 243, 243)',
         showocean=not blank, oceancolor=_MAP_OCEAN_COLOR,
         showcoastlines=not blank, coastlinecolor='rgb(204, 204, 204)',

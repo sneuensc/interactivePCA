@@ -12,6 +12,7 @@ from .hover_details import register_hover_details_callback
 from .legend_sync import register_legend_sync_callbacks
 from .session import register_session_callbacks
 from .settings2 import register_settings2_callbacks
+from .globe import register_globe_callbacks
 from ..data_loader import resolve_column_set
 
 
@@ -71,6 +72,10 @@ def register_all_callbacks(app, args, df, pcs, annotation_desc,
         show_time_plot=show_time_plot,
     )
     register_aesthetics_callbacks(app, args, df, annotation_desc)
+    register_globe_callbacks(
+        app, args, df, ANNOTATION_LAT, ANNOTATION_LONG,
+        show_map_plot=show_map_plot,
+    )
     register_hover_sync_callbacks(
         app,
         show_map_plot=show_map_plot,
@@ -109,4 +114,5 @@ __all__ = [
     'register_plot_callbacks',
     'register_aesthetics_callbacks',
     'register_hover_sync_callbacks',
+    'register_globe_callbacks',
 ]
